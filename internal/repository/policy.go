@@ -122,15 +122,24 @@ func (r *PolicyRepo) ListDatasetSummaries(ctx context.Context) ([]domain.Dataset
 // re-registering the same infra creates a new row rather than updating the
 // old one — without this, a re-registered infra would show up twice.
 func (r *PolicyRepo) ListInfraProviders(ctx context.Context) ([]domain.InfraSummary, error) {
+	// The catalogue is the SMPC infra picker, so an infra whose latest policy
+	// is limited to other techniques (the FL Azure machine saved from the FL
+	// setup page has allowed_techniques ["FL"]) is left out. Older policies
+	// without allowed_techniques still count as SMPC.
 	rows, err := r.db.Query(ctx, `
-		SELECT DISTINCT ON (item_id)
-			item_id,
-			COALESCE(rules->'infrastructure'->>'name', '') AS name,
-			COALESCE(rules->'infrastructure'->>'region', '') AS region,
-			COALESCE(rules->'infrastructure'->'platform'->>'provider', '') AS provider
-		FROM policies
-		WHERE NOT deleted AND rules->>'policy_type' = 'infra-provider'
-		ORDER BY item_id, issued_at DESC`)
+		SELECT item_id, name, region, provider FROM (
+			SELECT DISTINCT ON (item_id)
+				item_id,
+				COALESCE(rules->'infrastructure'->>'name', '') AS name,
+				COALESCE(rules->'infrastructure'->>'region', '') AS region,
+				COALESCE(rules->'infrastructure'->'platform'->>'provider', '') AS provider,
+				rules->'allowed_techniques' AS techniques
+			FROM policies
+			WHERE NOT deleted AND rules->>'policy_type' = 'infra-provider'
+			ORDER BY item_id, issued_at DESC
+		) latest
+		WHERE techniques IS NULL OR jsonb_typeof(techniques) <> 'array' OR techniques ? 'SMPC'
+		ORDER BY item_id`)
 	if err != nil {
 		return nil, err
 	}
